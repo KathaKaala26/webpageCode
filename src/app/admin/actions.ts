@@ -109,18 +109,25 @@ export async function uploadProductImage(_prev: { error?: string } | undefined, 
   if (!isAcceptedImageFile(file)) return { error: "Use a JPEG, PNG, WebP or AVIF image." };
   if (file.size > MAX_IMAGE_BYTES) return { error: "Image must be under 5MB." };
 
-  const { buffer, contentType, ext } = await compressImage(file);
-  const path = `${slug}/${Date.now()}.${ext}`;
-  const supabase = supabaseAdmin();
-  const { error: uploadError } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, { contentType });
-  if (uploadError) return { error: `Upload failed: ${uploadError.message}` };
+  // Everything below can throw (WASM decode failure on an unusual/huge photo, a Supabase
+  // network blip, etc.) — uncaught, that crashes the whole Server Action and Next.js shows the
+  // generic "This page couldn't load" digest page instead of a message the admin can act on.
+  try {
+    const { buffer, contentType, ext } = await compressImage(file);
+    const path = `${slug}/${Date.now()}.${ext}`;
+    const supabase = supabaseAdmin();
+    const { error: uploadError } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, { contentType });
+    if (uploadError) return { error: `Upload failed: ${uploadError.message}` };
 
-  const { data } = supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path);
-  await prisma.productImage.upsert({
-    where: { slug },
-    create: { slug, url: data.publicUrl },
-    update: { url: data.publicUrl },
-  });
+    const { data } = supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path);
+    await prisma.productImage.upsert({
+      where: { slug },
+      create: { slug, url: data.publicUrl },
+      update: { url: data.publicUrl },
+    });
+  } catch (err) {
+    return { error: `Couldn't process that image: ${err instanceof Error ? err.message : "unknown error"}. Try a smaller photo or a different format.` };
+  }
 
   revalidateCatalog(slug);
   return {};
@@ -439,24 +446,31 @@ export async function createProduct(_prev: { error?: string } | undefined, fd: F
   }
   const purchaseCode = `KK-${randomBytes(3).toString("hex").toUpperCase()}`;
 
-  const { buffer, contentType, ext } = await compressImage(file);
-  const path = `${slug}/${Date.now()}.${ext}`;
-  const supabase = supabaseAdmin();
-  const { error: uploadError } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, { contentType });
-  if (uploadError) return { error: `Upload failed: ${uploadError.message}` };
-  const { data } = supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path);
+  // Everything below can throw (WASM decode failure on an unusual/huge photo, a Supabase
+  // network blip, etc.) — uncaught, that crashes the whole Server Action and Next.js shows the
+  // generic "This page couldn't load" digest page instead of a message the admin can act on.
+  try {
+    const { buffer, contentType, ext } = await compressImage(file);
+    const path = `${slug}/${Date.now()}.${ext}`;
+    const supabase = supabaseAdmin();
+    const { error: uploadError } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, { contentType });
+    if (uploadError) return { error: `Upload failed: ${uploadError.message}` };
+    const { data } = supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path);
 
-  await prisma.product.create({
-    data: {
-      slug,
-      purchaseCode,
-      title,
-      category,
-      section: section as (typeof PRODUCT_SECTIONS)[number],
-      image: data.publicUrl,
-      priceCents: Math.round(dollars * 100),
-    },
-  });
+    await prisma.product.create({
+      data: {
+        slug,
+        purchaseCode,
+        title,
+        category,
+        section: section as (typeof PRODUCT_SECTIONS)[number],
+        image: data.publicUrl,
+        priceCents: Math.round(dollars * 100),
+      },
+    });
+  } catch (err) {
+    return { error: `Couldn't create the product: ${err instanceof Error ? err.message : "unknown error"}. Try a smaller photo or a different format.` };
+  }
 
   revalidateCatalog(slug);
   return {};
