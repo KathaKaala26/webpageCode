@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { productAltText, products } from "@/lib/products";
@@ -13,6 +12,7 @@ import SizeSelector from "@/components/SizeSelector";
 import WallPreviewButton from "@/components/WallPreviewButton";
 import ProductCard from "@/components/ProductCard";
 import ProductVideoPlayer from "@/components/ProductVideoPlayer";
+import ProductImageGallery from "@/components/ProductImageGallery";
 import { CardIcon, TruckIcon } from "@/components/Icons";
 
 type Params = { params: Promise<{ slug: string }> };
@@ -24,11 +24,12 @@ export function generateStaticParams() {
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const p = await pricedProduct((await params).slug);
   if (!p) return {};
+  const imageUrls = [p.image, ...p.galleryPositions.map((n) => `${p.image}?n=${n}`)];
   return {
     title: `${p.title} (${p.purchaseCode})`,
     description: p.description.slice(0, 160),
     alternates: { canonical: `/shop/${p.slug}` },
-    openGraph: { url: `/shop/${p.slug}`, images: [{ url: siteUrl() + p.image }] },
+    openGraph: { url: `/shop/${p.slug}`, images: imageUrls.map((u) => ({ url: siteUrl() + u })) },
   };
 }
 
@@ -48,7 +49,7 @@ export default async function ProductPage({ params }: Params) {
     description: p.description,
     sku: p.purchaseCode,
     category: p.category,
-    image: siteUrl() + p.image,
+    image: [p.image, ...p.galleryPositions.map((n) => `${p.image}?n=${n}`)].map((u) => siteUrl() + u),
     brand: { "@type": "Brand", name: site.name },
     offers: {
       "@type": "Offer",
@@ -83,9 +84,7 @@ export default async function ProductPage({ params }: Params) {
 
         <div className="grid gap-8 lg:grid-cols-2 lg:gap-14">
           <div className="lg:sticky lg:top-24 lg:self-start">
-            <div className="relative aspect-[4/5] overflow-hidden rounded-3xl bg-shankh-dark shadow-card">
-              <Image src={p.image} alt={productAltText(p)} fill priority sizes="(min-width:1024px) 48vw, 100vw" className="object-contain" />
-            </div>
+            <ProductImageGallery slug={p.slug} galleryPositions={p.galleryPositions} alt={productAltText(p)} />
             {video && (
               <div className="relative mt-6 aspect-video overflow-hidden rounded-3xl bg-shankh-dark shadow-card">
                 <ProductVideoPlayer video={video} title={p.title} />

@@ -22,15 +22,31 @@ const cachedCreatedProductImage = unstable_cache(
   { tags: ["catalog"], revalidate: 300 }
 );
 
-export async function GET(_req: Request, { params }: Params) {
+// Additional gallery images (position 2/3, requested via ?n=2 / ?n=3) — see
+// prisma/schema.prisma's ProductGalleryImage comment. Position 1 (no ?n, or any other value)
+// keeps using the two lookups above, completely unchanged.
+const cachedGalleryImage = unstable_cache(
+  (slug: string, position: number) => prisma.productGalleryImage.findUnique({ where: { slug_position: { slug, position } } }),
+  ["catalog:product-gallery-image"],
+  { tags: ["catalog"], revalidate: 300 }
+);
+
+export async function GET(req: Request, { params }: Params) {
   const { slug } = await params;
+  const n = new URL(req.url).searchParams.get("n");
+  const position = n === "2" || n === "3" ? Number(n) : null;
   try {
-    const override = await cachedImageOverride(slug);
-    let url = override?.url ?? defaultProductImage(slug);
-    if (!url) {
-      // Not a static catalogue slug — check the admin-created Product table.
-      const created = await cachedCreatedProductImage(slug);
-      url = created?.image;
+    let url: string | undefined;
+    if (position) {
+      url = (await cachedGalleryImage(slug, position))?.url;
+    } else {
+      const override = await cachedImageOverride(slug);
+      url = override?.url ?? defaultProductImage(slug);
+      if (!url) {
+        // Not a static catalogue slug — check the admin-created Product table.
+        const created = await cachedCreatedProductImage(slug);
+        url = created?.image;
+      }
     }
     if (!url) return new NextResponse("Not found", { status: 404 });
 

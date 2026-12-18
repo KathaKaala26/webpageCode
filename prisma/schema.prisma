@@ -112,6 +112,21 @@ model ProductImage {
   updatedAt DateTime @updatedAt
 }
 
+// Up to 2 additional admin-uploaded images per product (position 2 and 3). Position 1 — the
+// cover image — continues to be served by the existing ProductImage (static products) /
+// Product.image (admin-created products) mechanism, completely unchanged; every existing call
+// site that reads a product's single `.image` field keeps resolving to position 1 via
+// /img/[slug] exactly as it does today.
+model ProductGalleryImage {
+  slug      String
+  position  Int      // 2 or 3
+  url       String
+  updatedAt DateTime @updatedAt
+
+  @@id([slug, position])
+  @@index([slug])
+}
+
 // Admin-set replacement price for a product (keyed by products.ts slug).
 // When absent, the product's original priceCents (from products.ts) is used.
 // This is the authoritative source checkout reads from, so it's always safe.

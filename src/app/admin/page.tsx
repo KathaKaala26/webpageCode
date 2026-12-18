@@ -9,6 +9,7 @@ import { DEFAULT_USD_TO_GBP } from "@/lib/currency";
 import { HOME_SECTIONS, HOME_SECTION_LABEL } from "@/lib/home";
 import LoginForm from "./LoginForm";
 import ImageUploadForm from "./ImageUploadForm";
+import GalleryImageUploadForm from "./GalleryImageUploadForm";
 import PriceEditForm from "./PriceEditForm";
 import AvailabilityEditForm from "./AvailabilityEditForm";
 import ExchangeRateForm from "./ExchangeRateForm";
@@ -27,6 +28,7 @@ import {
   logout,
   removeAllProductPrices,
   removeProductDescription,
+  removeGalleryImage,
   removeProductImage,
   removeProductPrice,
   removeProductSize,
@@ -88,7 +90,7 @@ export default async function AdminPage({ searchParams }: { searchParams: SP }) 
     errors.push(label);
   };
 
-  const [orders, enquiries, counts, unhandledCount, images, prices, exchangeRate, kinds, sizes, descriptions, homeItems, availabilityRows, titleRows, visibilityRows, videoRows, siteVideo, catalog] = await Promise.all([
+  const [orders, enquiries, counts, unhandledCount, images, galleryImages, prices, exchangeRate, kinds, sizes, descriptions, homeItems, availabilityRows, titleRows, visibilityRows, videoRows, siteVideo, catalog] = await Promise.all([
     tab === "orders"
       ? prisma.order
           .findMany({
@@ -123,6 +125,12 @@ export default async function AdminPage({ searchParams }: { searchParams: SP }) 
     tab === "products"
       ? prisma.productImage.findMany().catch((e) => {
           logErr("images", e);
+          return [];
+        })
+      : Promise.resolve([]),
+    tab === "products"
+      ? prisma.productGalleryImage.findMany().catch((e) => {
+          logErr("gallery-images", e);
           return [];
         })
       : Promise.resolve([]),
@@ -201,6 +209,7 @@ export default async function AdminPage({ searchParams }: { searchParams: SP }) 
   ]);
   const countOf = (s: string) => counts.find((c) => c.status === s)?._count ?? 0;
   const imageOverrideOf = (slug: string) => images.find((i) => i.slug === slug);
+  const galleryImagesOf = (slug: string) => galleryImages.filter((g) => g.slug === slug);
   const priceOverrideOf = (slug: string) => prices.find((i) => i.slug === slug);
   const kindOf = (slug: string) => kinds.find((k) => k.slug === slug)?.kind ?? "ART_FRAME";
   const sizesOf = (slug: string) => sizes.filter((s) => s.slug === slug);
@@ -454,6 +463,33 @@ export default async function AdminPage({ searchParams }: { searchParams: SP }) 
                     <button className="text-xs font-bold text-sindoor hover:underline">Revert to original image</button>
                   </form>
                 )}
+
+                <div className="border-t border-ink/10 pt-3">
+                  <p className="text-xs font-bold text-ink-soft">Additional images (optional, up to 2 more)</p>
+                  {([2, 3] as const).map((position) => {
+                    const g = galleryImagesOf(p.slug).find((x) => x.position === position);
+                    return (
+                      <div key={position} className="mt-2 flex items-center gap-2">
+                        {g && (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={`/img/${p.slug}?n=${position}&v=${g.updatedAt.getTime()}`}
+                            alt=""
+                            className="h-12 w-12 rounded-lg object-cover"
+                          />
+                        )}
+                        <GalleryImageUploadForm slug={p.slug} position={position} />
+                        {g && (
+                          <form action={removeGalleryImage}>
+                            <input type="hidden" name="slug" value={p.slug} />
+                            <input type="hidden" name="position" value={position} />
+                            <button className="text-xs font-bold text-sindoor hover:underline">Remove</button>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
 
                 <div className="border-t border-ink/10 pt-3">
                   <p className="text-xs font-bold text-ink-soft">

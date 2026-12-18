@@ -163,6 +163,58 @@ export async function removeProductImage(fd: FormData) {
   revalidateCatalog(slug);
 }
 
+// Up to 2 additional images per product (position 2 and 3) — position 1 (the cover) stays on
+// the uploadProductImage/removeProductImage pair above, untouched. See
+// prisma/schema.prisma's ProductGalleryImage comment.
+const GALLERY_POSITIONS = [2, 3] as const;
+
+export async function uploadGalleryImage(_prev: { error?: string } | undefined, fd: FormData): Promise<{ error?: string }> {
+  if (!(await isAdmin())) redirect("/admin");
+
+  const slug = String(fd.get("slug") ?? "");
+  const position = Number(fd.get("position"));
+  const file = fd.get("file");
+  if (!(await productExists(slug))) return { error: "Unknown product." };
+  if (!GALLERY_POSITIONS.includes(position as 2 | 3)) return { error: "Invalid image slot." };
+  if (!(file instanceof File) || file.size === 0) return { error: "Choose an image file first." };
+  if (!isAcceptedImageFile(file)) return { error: "Use a JPEG, PNG, WebP or AVIF image." };
+  if (file.size > MAX_IMAGE_BYTES) return { error: "Image must be under 5MB." };
+
+  try {
+    const { buffer, contentType, ext } = await compressImage(file);
+    const path = `${slug}/gallery-${position}-${Date.now()}.${ext}`;
+    const supabase = supabaseAdmin();
+    const { error: uploadError } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, { contentType });
+    if (uploadError) return { error: `Upload failed: ${uploadError.message}` };
+
+    const { data } = supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path);
+    await prisma.productGalleryImage.upsert({
+      where: { slug_position: { slug, position } },
+      create: { slug, position, url: data.publicUrl },
+      update: { url: data.publicUrl },
+    });
+  } catch (err) {
+    return { error: `Couldn't process that image: ${err instanceof Error ? err.message : "unknown error"}. Try a smaller photo or a different format.` };
+  }
+
+  revalidateCatalog(slug);
+  return {};
+}
+
+export async function removeGalleryImage(fd: FormData) {
+  if (!(await isAdmin())) redirect("/admin");
+  const slug = String(fd.get("slug") ?? "");
+  const position = Number(fd.get("position"));
+  if (!slug || !GALLERY_POSITIONS.includes(position as 2 | 3)) return;
+  try {
+    await prisma.productGalleryImage.deleteMany({ where: { slug, position } });
+  } catch (err) {
+    console.error("removeGalleryImage failed:", err);
+    return;
+  }
+  revalidateCatalog(slug);
+}
+
 const VIDEO_TYPES = ["video/mp4", "video/webm"];
 // Matches the Supabase project's bucket-level file-size limit (its plan's global max upload
 // size) — raising this app-side without also raising the bucket's own limit would just move

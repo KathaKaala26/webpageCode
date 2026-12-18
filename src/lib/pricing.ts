@@ -19,6 +19,7 @@ type VisibilityRow = Awaited<
 >[number];
 type VideoRow = Awaited<ReturnType<Awaited<ReturnType<typeof getDbAsync>>["productVideo"]["findMany"]>>[number];
 type SiteVideoRow = Awaited<ReturnType<Awaited<ReturnType<typeof getDbAsync>>["siteVideo"]["findUnique"]>>;
+type GalleryRow = Awaited<ReturnType<Awaited<ReturnType<typeof getDbAsync>>["productGalleryImage"]["findMany"]>>[number];
 
 type CatalogData = {
   products: ProductRow[];
@@ -31,6 +32,7 @@ type CatalogData = {
   visibility: VisibilityRow[];
   videos: VideoRow[];
   siteVideo: SiteVideoRow;
+  galleryImages: GalleryRow[];
 };
 
 // All catalog-related tables fetched in one shot, under one "catalog" cache entry. Every
@@ -50,19 +52,21 @@ type CatalogData = {
 const cachedCatalogData = unstable_cache(
   async (): Promise<CatalogData> => {
     const db = await getDbAsync();
-    const [products, prices, kinds, availability, sizes, descriptions, titles, visibility, videos, siteVideo] = await Promise.all([
-      db.product.findMany(),
-      db.productPrice.findMany(),
-      db.productKindOverride.findMany(),
-      db.productAvailabilityOverride.findMany(),
-      db.productSize.findMany({ orderBy: { updatedAt: "asc" } }),
-      db.productDescriptionOverride.findMany(),
-      db.productTitleOverride.findMany(),
-      db.productVisibilityOverride.findMany(),
-      db.productVideo.findMany(),
-      db.siteVideo.findUnique({ where: { id: 1 } }),
-    ]);
-    return { products, prices, kinds, availability, sizes, descriptions, titles, visibility, videos, siteVideo };
+    const [products, prices, kinds, availability, sizes, descriptions, titles, visibility, videos, siteVideo, galleryImages] =
+      await Promise.all([
+        db.product.findMany(),
+        db.productPrice.findMany(),
+        db.productKindOverride.findMany(),
+        db.productAvailabilityOverride.findMany(),
+        db.productSize.findMany({ orderBy: { updatedAt: "asc" } }),
+        db.productDescriptionOverride.findMany(),
+        db.productTitleOverride.findMany(),
+        db.productVisibilityOverride.findMany(),
+        db.productVideo.findMany(),
+        db.siteVideo.findUnique({ where: { id: 1 } }),
+        db.productGalleryImage.findMany(),
+      ]);
+    return { products, prices, kinds, availability, sizes, descriptions, titles, visibility, videos, siteVideo, galleryImages };
   },
   ["catalog:all"],
   // Admin edits already bypass this entirely — every admin mutation calls updateTag("catalog"),
@@ -144,6 +148,8 @@ export type SizeOption = { label: string; priceCents: number };
 export type CatalogProduct = Product & {
   kind: ProductKind;
   sizes: SizeOption[];
+  /** Additional image positions beyond the cover (`.image`), if any — e.g. [2], [2,3], or []. */
+  galleryPositions: number[];
 };
 
 /** slug -> admin-set price override, in cents. */
@@ -194,6 +200,18 @@ async function hiddenSlugs(): Promise<Set<string>> {
   return new Set(visibility.filter((r) => r.hidden).map((r) => r.slug));
 }
 
+/** slug -> admin-uploaded gallery image positions (2 and/or 3), in position order. */
+async function galleryPositionsBySlug(): Promise<Map<string, number[]>> {
+  const { galleryImages } = await getCatalogData();
+  const map = new Map<string, number[]>();
+  for (const r of galleryImages) {
+    const list = map.get(r.slug) ?? [];
+    list.push(r.position);
+    map.set(r.slug, list.sort((a, b) => a - b));
+  }
+  return map;
+}
+
 /**
  * The full catalogue with all admin overrides applied. Every public page (Shop, Puja
  * Essentials, Books, Home, sitemap, product-detail) reads through this one function, so
@@ -201,7 +219,7 @@ async function hiddenSlugs(): Promise<Set<string>> {
  * un-filtered baseCatalog() is still used by /admin itself so hidden products can be restored.
  */
 export async function pricedProducts(): Promise<CatalogProduct[]> {
-  const [all, prices, kinds, sizes, descriptions, availability, titles, hidden] = await Promise.all([
+  const [all, prices, kinds, sizes, descriptions, availability, titles, hidden, galleryPositions] = await Promise.all([
     baseCatalog(),
     priceOverrides(),
     kindOverrides(),
@@ -210,6 +228,7 @@ export async function pricedProducts(): Promise<CatalogProduct[]> {
     availabilityOverrides(),
     titleOverrides(),
     hiddenSlugs(),
+    galleryPositionsBySlug(),
   ]);
   return all
     .filter((p) => !hidden.has(p.slug))
@@ -221,6 +240,7 @@ export async function pricedProducts(): Promise<CatalogProduct[]> {
       sizes: sizes.get(p.slug) ?? [],
       available: availability.get(p.slug) ?? p.available,
       title: titles.has(p.slug) ? titles.get(p.slug)! : p.title,
+      galleryPositions: galleryPositions.get(p.slug) ?? [],
     }));
 }
 
