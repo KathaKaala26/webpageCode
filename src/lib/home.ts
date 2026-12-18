@@ -4,9 +4,12 @@ import type { CatalogProduct } from "./pricing";
 
 // getDbAsync() (not the sync `prisma` singleton) because the Home page is not force-dynamic
 // and can be rendered during `next build`'s static generation — see src/lib/pricing.ts.
+// Admin edits bypass this entirely via updateTag("catalog") — see src/lib/pricing.ts's
+// cachedCatalogData comment for why this number only bounds staleness for out-of-band DB
+// changes, not normal admin edits, and why it shouldn't be dropped much further.
 const cachedHomeSectionRows = unstable_cache(async () => (await getDbAsync()).homeSectionItem.findMany(), ["catalog:home-sections"], {
   tags: ["catalog"],
-  revalidate: 3600,
+  revalidate: 300,
 });
 
 export const HOME_SECTIONS = ["GALLERY", "PALM_LEAF", "COLORFUL", "ADDITIONAL"] as const;

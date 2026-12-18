@@ -17,6 +17,16 @@ const PRODUCT_SECTIONS = ["SHOP", "PUJA_ESSENTIALS", "BOOKS"] as const;
 const STATUSES = ["PENDING_PAYMENT", "PAID", "COD_PENDING", "PROCESSING", "SHIPPED", "DELIVERED", "CANCELLED"] as const;
 type Status = (typeof STATUSES)[number];
 
+// Every admin action below is a Server Action reached from a live request — never let a
+// Prisma/Supabase/WASM exception crash the whole action uncaught, since Next.js's fallback for
+// that is a generic "This page couldn't load" digest page instead of anything actionable. Each
+// function below does its own `isAdmin()`/redirect() and field validation OUTSIDE any try block
+// (redirect() works by throwing a special control-flow error that a surrounding catch would
+// otherwise swallow, breaking navigation) and wraps only the external-call logic that can
+// genuinely throw. Fire-and-forget actions (no useActionState, so no way to show an inline
+// error) log and no-op on failure instead of crashing; see also src/app/error.tsx /
+// global-error.tsx for a last-resort fallback if anything is still missed.
+
 export async function login(_prev: { error?: string } | undefined, fd: FormData): Promise<{ error?: string }> {
   const pw = String(fd.get("password") ?? "");
   if (!passwordMatches(pw)) return { error: "Incorrect password." };
@@ -34,7 +44,12 @@ export async function updateOrderStatus(fd: FormData) {
   const id = String(fd.get("id") ?? "");
   const status = String(fd.get("status") ?? "") as Status;
   if (!id || !STATUSES.includes(status)) return;
-  await prisma.order.update({ where: { id }, data: { status } });
+  try {
+    await prisma.order.update({ where: { id }, data: { status } });
+  } catch (err) {
+    console.error("updateOrderStatus failed:", err);
+    return;
+  }
   revalidatePath("/admin");
 }
 
@@ -43,7 +58,12 @@ export async function toggleEnquiry(fd: FormData) {
   const id = String(fd.get("id") ?? "");
   const handled = fd.get("handled") === "true";
   if (!id) return;
-  await prisma.enquiry.update({ where: { id }, data: { handled } });
+  try {
+    await prisma.enquiry.update({ where: { id }, data: { handled } });
+  } catch (err) {
+    console.error("toggleEnquiry failed:", err);
+    return;
+  }
   revalidatePath("/admin");
 }
 
@@ -109,9 +129,6 @@ export async function uploadProductImage(_prev: { error?: string } | undefined, 
   if (!isAcceptedImageFile(file)) return { error: "Use a JPEG, PNG, WebP or AVIF image." };
   if (file.size > MAX_IMAGE_BYTES) return { error: "Image must be under 5MB." };
 
-  // Everything below can throw (WASM decode failure on an unusual/huge photo, a Supabase
-  // network blip, etc.) — uncaught, that crashes the whole Server Action and Next.js shows the
-  // generic "This page couldn't load" digest page instead of a message the admin can act on.
   try {
     const { buffer, contentType, ext } = await compressImage(file);
     const path = `${slug}/${Date.now()}.${ext}`;
@@ -137,7 +154,12 @@ export async function removeProductImage(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  await prisma.productImage.deleteMany({ where: { slug } });
+  try {
+    await prisma.productImage.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("removeProductImage failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -161,11 +183,15 @@ export async function createProductVideoUploadUrl(args: {
   if (!VIDEO_TYPES.includes(contentType)) return { error: "Use an MP4 or WebM video." };
   if (size > MAX_VIDEO_BYTES) return { error: "Video must be under 50MB." };
 
-  const ext = contentType.split("/")[1];
-  const path = `product/${slug}/${Date.now()}.${ext}`;
-  const { data, error } = await supabaseAdmin().storage.from(VIDEOS_BUCKET).createSignedUploadUrl(path);
-  if (error || !data) return { error: `Could not start upload: ${error?.message ?? "unknown error"}` };
-  return { path, token: data.token, bucket: VIDEOS_BUCKET };
+  try {
+    const ext = contentType.split("/")[1];
+    const path = `product/${slug}/${Date.now()}.${ext}`;
+    const { data, error } = await supabaseAdmin().storage.from(VIDEOS_BUCKET).createSignedUploadUrl(path);
+    if (error || !data) return { error: `Could not start upload: ${error?.message ?? "unknown error"}` };
+    return { path, token: data.token, bucket: VIDEOS_BUCKET };
+  } catch (err) {
+    return { error: `Could not start upload: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
 }
 
 export async function confirmProductVideoUpload(args: { slug: string; path: string }): Promise<{ error?: string }> {
@@ -173,21 +199,25 @@ export async function confirmProductVideoUpload(args: { slug: string; path: stri
   const { slug, path } = args;
   if (!(await productExists(slug))) return { error: "Unknown product." };
 
-  const supabase = supabaseAdmin();
-  const { error: verifyError } = await supabase.storage.from(VIDEOS_BUCKET).createSignedUrl(path, 60);
-  if (verifyError) return { error: "Upload didn't complete — try again." };
+  try {
+    const supabase = supabaseAdmin();
+    const { error: verifyError } = await supabase.storage.from(VIDEOS_BUCKET).createSignedUrl(path, 60);
+    if (verifyError) return { error: "Upload didn't complete — try again." };
 
-  const { data } = supabase.storage.from(VIDEOS_BUCKET).getPublicUrl(path);
-  const previous = await prisma.productVideo.findUnique({ where: { slug } });
+    const { data } = supabase.storage.from(VIDEOS_BUCKET).getPublicUrl(path);
+    const previous = await prisma.productVideo.findUnique({ where: { slug } });
 
-  await prisma.productVideo.upsert({
-    where: { slug },
-    create: { slug, source: "UPLOAD", url: data.publicUrl, storagePath: path },
-    update: { source: "UPLOAD", url: data.publicUrl, storagePath: path, youtubeId: null },
-  });
+    await prisma.productVideo.upsert({
+      where: { slug },
+      create: { slug, source: "UPLOAD", url: data.publicUrl, storagePath: path },
+      update: { source: "UPLOAD", url: data.publicUrl, storagePath: path, youtubeId: null },
+    });
 
-  if (previous?.source === "UPLOAD" && previous.storagePath) {
-    await supabase.storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    if (previous?.source === "UPLOAD" && previous.storagePath) {
+      await supabase.storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    }
+  } catch (err) {
+    return { error: `Couldn't save that video: ${err instanceof Error ? err.message : "unknown error"}` };
   }
 
   revalidateCatalog(slug);
@@ -202,16 +232,20 @@ export async function setProductVideoYoutube(_prev: { error?: string } | undefin
   const youtubeId = parseYoutubeId(String(fd.get("youtubeUrl") ?? ""));
   if (!youtubeId) return { error: "Paste a valid YouTube link." };
 
-  const previous = await prisma.productVideo.findUnique({ where: { slug } });
-  if (previous?.source === "UPLOAD" && previous.storagePath) {
-    await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
-  }
+  try {
+    const previous = await prisma.productVideo.findUnique({ where: { slug } });
+    if (previous?.source === "UPLOAD" && previous.storagePath) {
+      await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    }
 
-  await prisma.productVideo.upsert({
-    where: { slug },
-    create: { slug, source: "YOUTUBE", youtubeId },
-    update: { source: "YOUTUBE", youtubeId, url: null, storagePath: null },
-  });
+    await prisma.productVideo.upsert({
+      where: { slug },
+      create: { slug, source: "YOUTUBE", youtubeId },
+      update: { source: "YOUTUBE", youtubeId, url: null, storagePath: null },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that video: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidateCatalog(slug);
   return {};
 }
@@ -220,11 +254,16 @@ export async function removeProductVideo(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  const existing = await prisma.productVideo.findUnique({ where: { slug } });
-  if (existing?.source === "UPLOAD" && existing.storagePath) {
-    await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([existing.storagePath]);
+  try {
+    const existing = await prisma.productVideo.findUnique({ where: { slug } });
+    if (existing?.source === "UPLOAD" && existing.storagePath) {
+      await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([existing.storagePath]);
+    }
+    await prisma.productVideo.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("removeProductVideo failed:", err);
+    return;
   }
-  await prisma.productVideo.deleteMany({ where: { slug } });
   revalidateCatalog(slug);
 }
 
@@ -237,11 +276,15 @@ export async function updateProductPrice(_prev: { error?: string } | undefined, 
   if (!Number.isFinite(dollars) || dollars <= 0) return { error: "Enter a valid price." };
   const priceCents = Math.round(dollars * 100);
 
-  await prisma.productPrice.upsert({
-    where: { slug },
-    create: { slug, priceCents },
-    update: { priceCents },
-  });
+  try {
+    await prisma.productPrice.upsert({
+      where: { slug },
+      create: { slug, priceCents },
+      update: { priceCents },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that price: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidateCatalog(slug);
   return {};
 }
@@ -250,14 +293,24 @@ export async function removeProductPrice(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  await prisma.productPrice.deleteMany({ where: { slug } });
+  try {
+    await prisma.productPrice.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("removeProductPrice failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
 /** Clears every admin price override in one go — for undoing bulk test data (e.g. a batch of $0.01 prices). */
 export async function removeAllProductPrices() {
   if (!(await isAdmin())) redirect("/admin");
-  await prisma.productPrice.deleteMany({});
+  try {
+    await prisma.productPrice.deleteMany({});
+  } catch (err) {
+    console.error("removeAllProductPrices failed:", err);
+    return;
+  }
   updateTag("catalog");
   revalidatePath("/", "layout");
 }
@@ -269,11 +322,16 @@ export async function updateProductKind(fd: FormData) {
   const slug = String(fd.get("slug") ?? "");
   const kind = String(fd.get("kind") ?? "");
   if (!PRODUCT_KINDS.includes(kind as (typeof PRODUCT_KINDS)[number]) || !(await productExists(slug))) return;
-  await prisma.productKindOverride.upsert({
-    where: { slug },
-    create: { slug, kind: kind as (typeof PRODUCT_KINDS)[number] },
-    update: { kind: kind as (typeof PRODUCT_KINDS)[number] },
-  });
+  try {
+    await prisma.productKindOverride.upsert({
+      where: { slug },
+      create: { slug, kind: kind as (typeof PRODUCT_KINDS)[number] },
+      update: { kind: kind as (typeof PRODUCT_KINDS)[number] },
+    });
+  } catch (err) {
+    console.error("updateProductKind failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -282,11 +340,16 @@ export async function updateProductAvailability(fd: FormData) {
   const slug = String(fd.get("slug") ?? "");
   const available = fd.get("available") === "true";
   if (!(await productExists(slug))) return;
-  await prisma.productAvailabilityOverride.upsert({
-    where: { slug },
-    create: { slug, available },
-    update: { available },
-  });
+  try {
+    await prisma.productAvailabilityOverride.upsert({
+      where: { slug },
+      create: { slug, available },
+      update: { available },
+    });
+  } catch (err) {
+    console.error("updateProductAvailability failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -304,8 +367,9 @@ export async function addProductSize(_prev: { error?: string } | undefined, fd: 
 
   try {
     await prisma.productSize.create({ data: { slug, label, priceCents } });
-  } catch {
-    return { error: `A size called "${label}" already exists for this product.` };
+  } catch (err) {
+    console.error("addProductSize failed:", err);
+    return { error: `A size called "${label}" already exists for this product, or the save failed.` };
   }
   revalidateCatalog(slug);
   return {};
@@ -316,7 +380,12 @@ export async function removeProductSize(fd: FormData) {
   const slug = String(fd.get("slug") ?? "");
   const label = String(fd.get("label") ?? "");
   if (!slug || !label) return;
-  await prisma.productSize.deleteMany({ where: { slug, label } });
+  try {
+    await prisma.productSize.deleteMany({ where: { slug, label } });
+  } catch (err) {
+    console.error("removeProductSize failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -326,11 +395,15 @@ export async function updateProductDescription(_prev: { error?: string } | undef
   if (!(await productExists(slug))) return { error: "Unknown product." };
 
   const description = String(fd.get("description") ?? "").trim();
-  await prisma.productDescriptionOverride.upsert({
-    where: { slug },
-    create: { slug, description },
-    update: { description },
-  });
+  try {
+    await prisma.productDescriptionOverride.upsert({
+      where: { slug },
+      create: { slug, description },
+      update: { description },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that description: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidateCatalog(slug);
   return {};
 }
@@ -339,7 +412,12 @@ export async function removeProductDescription(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  await prisma.productDescriptionOverride.deleteMany({ where: { slug } });
+  try {
+    await prisma.productDescriptionOverride.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("removeProductDescription failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -349,11 +427,15 @@ export async function updateProductTitle(_prev: { error?: string } | undefined, 
   if (!(await productExists(slug))) return { error: "Unknown product." };
 
   const title = String(fd.get("title") ?? "").trim();
-  await prisma.productTitleOverride.upsert({
-    where: { slug },
-    create: { slug, title },
-    update: { title },
-  });
+  try {
+    await prisma.productTitleOverride.upsert({
+      where: { slug },
+      create: { slug, title },
+      update: { title },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that title: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidateCatalog(slug);
   return {};
 }
@@ -362,7 +444,12 @@ export async function removeProductTitle(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  await prisma.productTitleOverride.deleteMany({ where: { slug } });
+  try {
+    await prisma.productTitleOverride.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("removeProductTitle failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -370,11 +457,16 @@ export async function hideProduct(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!(await productExists(slug))) return;
-  await prisma.productVisibilityOverride.upsert({
-    where: { slug },
-    create: { slug, hidden: true },
-    update: { hidden: true },
-  });
+  try {
+    await prisma.productVisibilityOverride.upsert({
+      where: { slug },
+      create: { slug, hidden: true },
+      update: { hidden: true },
+    });
+  } catch (err) {
+    console.error("hideProduct failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -382,7 +474,12 @@ export async function restoreProduct(fd: FormData) {
   if (!(await isAdmin())) redirect("/admin");
   const slug = String(fd.get("slug") ?? "");
   if (!slug) return;
-  await prisma.productVisibilityOverride.deleteMany({ where: { slug } });
+  try {
+    await prisma.productVisibilityOverride.deleteMany({ where: { slug } });
+  } catch (err) {
+    console.error("restoreProduct failed:", err);
+    return;
+  }
   revalidateCatalog(slug);
 }
 
@@ -391,21 +488,26 @@ export async function updateHomeSections(fd: FormData) {
   const slug = String(fd.get("slug") ?? "");
   if (!(await productExists(slug))) return;
 
-  await Promise.all(
-    HOME_SECTIONS.map(async (section) => {
-      const checked = fd.get(`section_${section}`) === "on";
-      if (!checked) {
-        await prisma.homeSectionItem.deleteMany({ where: { slug, section } });
-        return;
-      }
-      const position = Math.round(Number(String(fd.get(`order_${section}`) ?? "0").trim())) || 0;
-      await prisma.homeSectionItem.upsert({
-        where: { slug_section: { slug, section } },
-        create: { slug, section, position },
-        update: { position },
-      });
-    })
-  );
+  try {
+    await Promise.all(
+      HOME_SECTIONS.map(async (section) => {
+        const checked = fd.get(`section_${section}`) === "on";
+        if (!checked) {
+          await prisma.homeSectionItem.deleteMany({ where: { slug, section } });
+          return;
+        }
+        const position = Math.round(Number(String(fd.get(`order_${section}`) ?? "0").trim())) || 0;
+        await prisma.homeSectionItem.upsert({
+          where: { slug_section: { slug, section } },
+          create: { slug, section, position },
+          update: { position },
+        });
+      })
+    );
+  } catch (err) {
+    console.error("updateHomeSections failed:", err);
+    return;
+  }
   updateTag("catalog");
   revalidatePath("/admin");
   revalidatePath("/");
@@ -436,20 +538,18 @@ export async function createProduct(_prev: { error?: string } | undefined, fd: F
   if (!isAcceptedImageFile(file)) return { error: "Use a JPEG, PNG, WebP or AVIF image." };
   if (file.size > MAX_IMAGE_BYTES) return { error: "Image must be under 5MB." };
 
-  const existing = new Set((await baseCatalog()).map((p) => p.slug));
-  const base = slugify(title);
-  let slug = base;
-  let n = 2;
-  while (existing.has(slug)) {
-    slug = `${base}-${n}`;
-    n++;
-  }
-  const purchaseCode = `KK-${randomBytes(3).toString("hex").toUpperCase()}`;
-
-  // Everything below can throw (WASM decode failure on an unusual/huge photo, a Supabase
-  // network blip, etc.) — uncaught, that crashes the whole Server Action and Next.js shows the
-  // generic "This page couldn't load" digest page instead of a message the admin can act on.
+  let slug = "";
   try {
+    const existing = new Set((await baseCatalog()).map((p) => p.slug));
+    const base = slugify(title);
+    slug = base;
+    let n = 2;
+    while (existing.has(slug)) {
+      slug = `${base}-${n}`;
+      n++;
+    }
+    const purchaseCode = `KK-${randomBytes(3).toString("hex").toUpperCase()}`;
+
     const { buffer, contentType, ext } = await compressImage(file);
     const path = `${slug}/${Date.now()}.${ext}`;
     const supabase = supabaseAdmin();
@@ -491,32 +591,40 @@ export async function createSiteVideoUploadUrl(args: {
   if (!VIDEO_TYPES.includes(contentType)) return { error: "Use an MP4 or WebM video." };
   if (size > MAX_VIDEO_BYTES) return { error: "Video must be under 50MB." };
 
-  const ext = contentType.split("/")[1];
-  const path = `site/${Date.now()}.${ext}`;
-  const { data, error } = await supabaseAdmin().storage.from(VIDEOS_BUCKET).createSignedUploadUrl(path);
-  if (error || !data) return { error: `Could not start upload: ${error?.message ?? "unknown error"}` };
-  return { path, token: data.token, bucket: VIDEOS_BUCKET };
+  try {
+    const ext = contentType.split("/")[1];
+    const path = `site/${Date.now()}.${ext}`;
+    const { data, error } = await supabaseAdmin().storage.from(VIDEOS_BUCKET).createSignedUploadUrl(path);
+    if (error || !data) return { error: `Could not start upload: ${error?.message ?? "unknown error"}` };
+    return { path, token: data.token, bucket: VIDEOS_BUCKET };
+  } catch (err) {
+    return { error: `Could not start upload: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
 }
 
 export async function confirmSiteVideoUpload(args: { path: string }): Promise<{ error?: string }> {
   if (!(await isAdmin())) redirect("/admin");
   const { path } = args;
 
-  const supabase = supabaseAdmin();
-  const { error: verifyError } = await supabase.storage.from(VIDEOS_BUCKET).createSignedUrl(path, 60);
-  if (verifyError) return { error: "Upload didn't complete — try again." };
+  try {
+    const supabase = supabaseAdmin();
+    const { error: verifyError } = await supabase.storage.from(VIDEOS_BUCKET).createSignedUrl(path, 60);
+    if (verifyError) return { error: "Upload didn't complete — try again." };
 
-  const { data } = supabase.storage.from(VIDEOS_BUCKET).getPublicUrl(path);
-  const previous = await prisma.siteVideo.findUnique({ where: { id: 1 } });
+    const { data } = supabase.storage.from(VIDEOS_BUCKET).getPublicUrl(path);
+    const previous = await prisma.siteVideo.findUnique({ where: { id: 1 } });
 
-  await prisma.siteVideo.upsert({
-    where: { id: 1 },
-    create: { id: 1, source: "UPLOAD", url: data.publicUrl, storagePath: path },
-    update: { source: "UPLOAD", url: data.publicUrl, storagePath: path, youtubeId: null },
-  });
+    await prisma.siteVideo.upsert({
+      where: { id: 1 },
+      create: { id: 1, source: "UPLOAD", url: data.publicUrl, storagePath: path },
+      update: { source: "UPLOAD", url: data.publicUrl, storagePath: path, youtubeId: null },
+    });
 
-  if (previous?.source === "UPLOAD" && previous.storagePath) {
-    await supabase.storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    if (previous?.source === "UPLOAD" && previous.storagePath) {
+      await supabase.storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    }
+  } catch (err) {
+    return { error: `Couldn't save that video: ${err instanceof Error ? err.message : "unknown error"}` };
   }
 
   revalidateSiteVideo();
@@ -528,27 +636,36 @@ export async function setSiteVideoYoutube(_prev: { error?: string } | undefined,
   const youtubeId = parseYoutubeId(String(fd.get("youtubeUrl") ?? ""));
   if (!youtubeId) return { error: "Paste a valid YouTube link." };
 
-  const previous = await prisma.siteVideo.findUnique({ where: { id: 1 } });
-  if (previous?.source === "UPLOAD" && previous.storagePath) {
-    await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
-  }
+  try {
+    const previous = await prisma.siteVideo.findUnique({ where: { id: 1 } });
+    if (previous?.source === "UPLOAD" && previous.storagePath) {
+      await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([previous.storagePath]);
+    }
 
-  await prisma.siteVideo.upsert({
-    where: { id: 1 },
-    create: { id: 1, source: "YOUTUBE", youtubeId },
-    update: { source: "YOUTUBE", youtubeId, url: null, storagePath: null },
-  });
+    await prisma.siteVideo.upsert({
+      where: { id: 1 },
+      create: { id: 1, source: "YOUTUBE", youtubeId },
+      update: { source: "YOUTUBE", youtubeId, url: null, storagePath: null },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that video: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidateSiteVideo();
   return {};
 }
 
 export async function removeSiteVideo() {
   if (!(await isAdmin())) redirect("/admin");
-  const existing = await prisma.siteVideo.findUnique({ where: { id: 1 } });
-  if (existing?.source === "UPLOAD" && existing.storagePath) {
-    await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([existing.storagePath]);
+  try {
+    const existing = await prisma.siteVideo.findUnique({ where: { id: 1 } });
+    if (existing?.source === "UPLOAD" && existing.storagePath) {
+      await supabaseAdmin().storage.from(VIDEOS_BUCKET).remove([existing.storagePath]);
+    }
+    await prisma.siteVideo.deleteMany({ where: { id: 1 } });
+  } catch (err) {
+    console.error("removeSiteVideo failed:", err);
+    return;
   }
-  await prisma.siteVideo.deleteMany({ where: { id: 1 } });
   revalidateSiteVideo();
 }
 
@@ -556,11 +673,15 @@ export async function updateExchangeRate(_prev: { error?: string } | undefined, 
   if (!(await isAdmin())) redirect("/admin");
   const rate = Number(String(fd.get("rate") ?? "").trim());
   if (!Number.isFinite(rate) || rate <= 0) return { error: "Enter a valid rate." };
-  await prisma.exchangeRate.upsert({
-    where: { id: 1 },
-    create: { id: 1, usdToGbp: rate },
-    update: { usdToGbp: rate },
-  });
+  try {
+    await prisma.exchangeRate.upsert({
+      where: { id: 1 },
+      create: { id: 1, usdToGbp: rate },
+      update: { usdToGbp: rate },
+    });
+  } catch (err) {
+    return { error: `Couldn't save that rate: ${err instanceof Error ? err.message : "unknown error"}` };
+  }
   revalidatePath("/admin");
   return {};
 }

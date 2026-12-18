@@ -65,7 +65,14 @@ const cachedCatalogData = unstable_cache(
     return { products, prices, kinds, availability, sizes, descriptions, titles, visibility, videos, siteVideo };
   },
   ["catalog:all"],
-  { tags: ["catalog"], revalidate: 3600 },
+  // Admin edits already bypass this entirely — every admin mutation calls updateTag("catalog"),
+  // which invalidates this cache instantly regardless of the number below (see comment above).
+  // This number only bounds staleness for the rare case where the DB changes WITHOUT going
+  // through the app (a direct SQL edit, a migration, a stray test script) — lowered from 1h to
+  // 5min as a tighter safety net. Don't drop this much further: it's the only thing standing
+  // between normal traffic and a live Postgres round trip on every single page view (see the
+  // ~10-DO-round-trips-per-request comment above for why that matters on Workers).
+  { tags: ["catalog"], revalidate: 300 },
 );
 
 // Deduped within a single request/render — pricedProducts() fans this out to 8 call sites in

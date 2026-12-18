@@ -19,9 +19,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     lastModified: now,
     priority: PAGE_PRIORITY[p],
   }));
-  const products = (await pricedProducts()).filter((p) => p.showInShop !== false);
-  return [
-    ...pages,
-    ...products.map((p) => ({ url: `${base}/shop/${p.slug}`, changeFrequency: "monthly" as const, lastModified: now, priority: 0.8 })),
-  ];
+  try {
+    const products = (await pricedProducts()).filter((p) => p.showInShop !== false);
+    return [
+      ...pages,
+      ...products.map((p) => ({ url: `${base}/shop/${p.slug}`, changeFrequency: "monthly" as const, lastModified: now, priority: 0.8 })),
+    ];
+  } catch (err) {
+    // Still serve the static pages rather than a broken sitemap.xml if the product fetch fails.
+    console.error("[sitemap]", err);
+    return pages;
+  }
 }
