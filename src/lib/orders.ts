@@ -89,7 +89,7 @@ export async function priceItems(raw: unknown, paymentMethod: "STRIPE" | "COD"):
   }
   if (!lines.length) throw new CheckoutError("Your cart is empty.");
   const subtotalCents = lines.reduce((s, l) => s + l.lineCents, 0);
-  const shippingCents = shippingFor(subtotalCents);
+  const shippingCents = shippingFor(subtotalCents, lines.map((l) => l.product.slug));
   const codFeeCents = paymentMethod === "COD" ? commerce.codFeeCents : 0;
   return { lines, subtotalCents, shippingCents, codFeeCents, totalCents: subtotalCents + shippingCents + codFeeCents };
 }

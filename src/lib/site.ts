@@ -25,6 +25,9 @@ export const commerce = {
   // threshold ship free. Set freeShippingThresholdCents to 0 to disable.
   shippingFlatCents: 1500,
   freeShippingThresholdCents: 50000,
+  // Slugs that ship free when they're the ONLY distinct product in the cart
+  // (mixing in any other product brings back the normal flat shipping fee).
+  freeShippingSoloSlugs: ["maa-lakshmi"],
   // Optional surcharge for cash on delivery orders (0 = none).
   codFeeCents: 0,
   // Countries we ship to. COD is offered for every country listed here;

@@ -32,7 +32,7 @@ export default function CheckoutPage() {
 
   const codAllowed = (commerce.codCountries as readonly string[]).includes(country);
   const effectiveMethod: Method = method === "COD" && !codAllowed ? "STRIPE" : method;
-  const shipping = shippingFor(subtotalCents);
+  const shipping = shippingFor(subtotalCents, lines.map((l) => l.slug));
   const codFee = effectiveMethod === "COD" ? commerce.codFeeCents : 0;
   const total = subtotalCents + shipping + codFee;
 

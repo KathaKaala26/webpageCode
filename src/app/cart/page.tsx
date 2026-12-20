@@ -9,7 +9,7 @@ import { TrashIcon } from "@/components/Icons";
 
 export default function CartPage() {
   const { lines, subtotalCents, remove, ready } = useCart();
-  const shipping = shippingFor(subtotalCents);
+  const shipping = shippingFor(subtotalCents, lines.map((l) => l.slug));
 
   return (
     <section className="container-kk py-12 sm:py-16">

@@ -43,7 +43,7 @@ export default function CartDrawer() {
     };
   }, [drawerOpen, closeDrawer]);
 
-  const shipping = shippingFor(subtotalCents);
+  const shipping = shippingFor(subtotalCents, lines.map((l) => l.slug));
   const toFree = commerce.freeShippingThresholdCents - subtotalCents;
 
   return (
