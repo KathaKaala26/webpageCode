@@ -14,7 +14,7 @@ This repo has **two git remotes that must always stay in sync**:
 
 Both repos carry valid secrets for the same Vercel project (`katha-and-kala`) as of 2026-11-08, so both deploy the same commit on every push — no `if:` guard anymore.
 
-**Every commit must be pushed to both remotes, every time** — not just `kathakaala`. Never push to only one.
+**Every commit must be pushed to both remotes, every time** — not just `kathakaala`. Never push to only one. But never push to both *at once* either — see step 4 below; push one, wait for its deploy to finish, then push the other.
 
 ## ✅ Cutover complete: Cloudflare Workers is production
 
@@ -45,20 +45,24 @@ Recovery: wait several minutes (so Postgres/Supabase can time out the orphaned s
    git log --oneline main..<remote>/main
    ```
    Merge the remote's unique commits into local `main` (`git merge <remote>/main --no-edit`), resolve any conflicts, re-run `npm run typecheck`, and only then proceed. This has happened before (a price edit was made directly on `kathakaala` outside of this workflow) — treat any divergent commit as real work to preserve, not noise to discard.
-4. Push to **both** remotes:
+4. **Push to the two remotes one at a time, never together** — pushing both in quick succession starts two concurrent `deploy-cloudflare` builds against the same Supabase project, and together they can exceed its 15-client pool cap (see the warning above; this is the #1 cause of the flaky failure, not bad luck). Push to `origin` first:
    ```
    git push origin main
-   git push kathakaala main
    ```
-5. The push to `origin` triggers `.github/workflows/deploy.yml` there, which runs both the `deploy-cloudflare` job (`wrangler deploy`, the one that actually serves `kathakaala.com` — see the warning above) and the `deploy-vercel` job (`vercel deploy --prod`, kept as a rollback safety net). No separate deploy step is needed — pushing to `origin` *is* the deploy. The same push to `kathakaala` fires the same two jobs there too.
-6. To confirm the deploy actually reached the live site, check `deploy-cloudflare` specifically, not just "did the workflow go green":
+   This triggers `.github/workflows/deploy.yml` on `origin`, running both `deploy-cloudflare` (`wrangler deploy` — the job that actually serves `kathakaala.com`) and `deploy-vercel` (rollback safety net). No separate deploy step is needed — the push *is* the deploy.
+5. **Wait for `origin`'s `deploy-cloudflare` job to reach a terminal state before touching `kathakaala`:**
    ```
    gh auth status                           # gh IS installed and authenticated in this environment
-   gh run list --repo SuniketSolutions/KalaaandKathaa --branch main --limit 3
+   gh run list --repo SuniketSolutions/KalaaandKathaa --branch main --limit 1
    gh run view <run-id> --repo SuniketSolutions/KalaaandKathaa --json jobs \
      -q '.jobs[] | select(.name=="deploy-cloudflare") | "\(.status) \(.conclusion)"'
    ```
-   Do the same against `KathaKaala26/webpageCode` for the `kathakaala` remote's run — both repos run their own copy of the workflow. Then verify against the live domain itself:
+   Poll (e.g. via Monitor, not a hand-rolled sleep loop) until `status` is `completed`. Only then push to `kathakaala`:
+   ```
+   git push kathakaala main
+   ```
+   and repeat the same wait-for-`deploy-cloudflare` check against `KathaKaala26/webpageCode` — both repos run their own independent copy of the workflow, so each needs its own check. If `origin`'s build failed on the pool-exhaustion error, do not immediately push to `kathakaala` either — wait a few minutes first so the leaked connections from the failed build can time out (see the warning above), then push.
+6. Once both remotes report `deploy-cloudflare` success, confirm the deploy actually reached the live site:
    ```
    curl -sI https://kathakaala.com        # expect Server: cloudflare, x-opennext: 1
    curl -s https://kathakaala.com/<path> | grep -o '<marker text from the change>'
