@@ -73,6 +73,17 @@ export async function toggleEnquiry(fd: FormData) {
 // this try/catch, every call site above (including fire-and-forget actions with no inline-error
 // UI) would let a thrown error escape uncaught and crash the whole action, replacing a
 // successful upload with the generic "Something went wrong" page.
+// revalidatePath (unlike updateTag) doesn't just mark a cache entry dirty — on Cloudflare,
+// OpenNext services it by having the Worker issue itself a background self-fetch to eagerly
+// regenerate that page via waitUntil(), outside the triggering request's own lifetime. Calling
+// it for every public listing page on every single edit was queuing up far more background
+// regeneration work than this Worker/Postgres combo could drain, and a backlog of those
+// self-fetches (visible in wrangler tail as repeated "Canceled" requests to the same URL plus
+// "waitUntil() tasks did not complete") was itself degrading ordinary request latency, including
+// /admin's own. updateTag("catalog") alone is sufficient for correctness — it's what the public
+// pages' own cached queries check against, so the next real visitor gets fresh data on demand;
+// it just skips the eager pre-warm. Only /admin and this slug's /img lookup are revalidated
+// eagerly, since those are the ones the admin needs to see change immediately after their edit.
 function revalidateCatalog(slug: string) {
   try {
     updateTag("catalog");
@@ -81,11 +92,6 @@ function revalidateCatalog(slug: string) {
     updateTag(`img:${slug}`);
     revalidatePath("/admin");
     revalidatePath(`/img/${slug}`);
-    revalidatePath("/shop");
-    revalidatePath(`/shop/${slug}`);
-    revalidatePath("/puja-essentials");
-    revalidatePath("/books");
-    revalidatePath("/");
   } catch (err) {
     console.error(`revalidateCatalog(${slug}) failed:`, err);
   }
