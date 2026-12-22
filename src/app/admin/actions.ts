@@ -76,6 +76,9 @@ export async function toggleEnquiry(fd: FormData) {
 function revalidateCatalog(slug: string) {
   try {
     updateTag("catalog");
+    // Scoped tag for this slug's /img/[slug] lookups — see src/app/img/[slug]/route.ts's
+    // comment for why these aren't invalidated via the broad "catalog" tag above.
+    updateTag(`img:${slug}`);
     revalidatePath("/admin");
     revalidatePath(`/img/${slug}`);
     revalidatePath("/shop");

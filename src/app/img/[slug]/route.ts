@@ -7,29 +7,45 @@ export const dynamic = "force-dynamic";
 
 type Params = { params: Promise<{ slug: string }> };
 
-// Admin edits bypass this entirely via updateTag("catalog") — see src/lib/pricing.ts's
-// cachedCatalogData comment for why this number only bounds staleness for out-of-band DB
-// changes, not normal admin edits, and why it shouldn't be dropped much further.
-const cachedImageOverride = unstable_cache(
-  (slug: string) => prisma.productImage.findUnique({ where: { slug } }),
-  ["catalog:product-image"],
-  { tags: ["catalog"], revalidate: 300 }
-);
+// Admin edits bypass this entirely via updateTag(`img:${slug}`) (see revalidateCatalog() in
+// src/app/admin/actions.ts) — this number only bounds staleness for out-of-band DB changes, not
+// normal admin edits, and shouldn't be dropped much further.
+//
+// Tagged per-slug (`img:${slug}`), NOT the catalog-wide "catalog" tag used elsewhere: the admin
+// page renders an <img> for every position of every product, each a separate call into one of
+// the three caches below. Tagging all of them "catalog" meant any single edit anywhere —
+// including an unrelated price change — invalidated every product's image cache at once, so the
+// next admin page load had to recompute dozens of these concurrently, opening that many
+// Postgres connections at once and blowing past Supabase's session-pool cap (pool_size: 15, the
+// same ceiling documented in src/lib/prisma.ts's buildClient() comment). Scoping the tag to the
+// one slug that actually changed keeps an edit's invalidation blast radius to that product's 1-3
+// images instead of the whole catalog.
+function cachedImageOverride(slug: string) {
+  return unstable_cache(
+    (s: string) => prisma.productImage.findUnique({ where: { slug: s } }),
+    ["catalog:product-image", slug],
+    { tags: [`img:${slug}`], revalidate: 300 }
+  )(slug);
+}
 
-const cachedCreatedProductImage = unstable_cache(
-  (slug: string) => prisma.product.findUnique({ where: { slug }, select: { image: true } }),
-  ["catalog:created-product-image"],
-  { tags: ["catalog"], revalidate: 300 }
-);
+function cachedCreatedProductImage(slug: string) {
+  return unstable_cache(
+    (s: string) => prisma.product.findUnique({ where: { slug: s }, select: { image: true } }),
+    ["catalog:created-product-image", slug],
+    { tags: [`img:${slug}`], revalidate: 300 }
+  )(slug);
+}
 
 // Additional gallery images (position 2/3, requested via ?n=2 / ?n=3) — see
 // prisma/schema.prisma's ProductGalleryImage comment. Position 1 (no ?n, or any other value)
 // keeps using the two lookups above, completely unchanged.
-const cachedGalleryImage = unstable_cache(
-  (slug: string, position: number) => prisma.productGalleryImage.findUnique({ where: { slug_position: { slug, position } } }),
-  ["catalog:product-gallery-image"],
-  { tags: ["catalog"], revalidate: 300 }
-);
+function cachedGalleryImage(slug: string, position: number) {
+  return unstable_cache(
+    (s: string, p: number) => prisma.productGalleryImage.findUnique({ where: { slug_position: { slug: s, position: p } } }),
+    ["catalog:product-gallery-image", slug],
+    { tags: [`img:${slug}`], revalidate: 300 }
+  )(slug, position);
+}
 
 export async function GET(req: Request, { params }: Params) {
   const { slug } = await params;
