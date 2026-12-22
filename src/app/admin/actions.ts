@@ -67,15 +67,25 @@ export async function toggleEnquiry(fd: FormData) {
   revalidatePath("/admin");
 }
 
+// Called after the real mutation (DB write / storage upload) has already succeeded, so a
+// cache-invalidation hiccup here must never surface as a failure — the data is correct, only
+// some pages might serve a stale copy until their own timed revalidation catches up. Without
+// this try/catch, every call site above (including fire-and-forget actions with no inline-error
+// UI) would let a thrown error escape uncaught and crash the whole action, replacing a
+// successful upload with the generic "Something went wrong" page.
 function revalidateCatalog(slug: string) {
-  updateTag("catalog");
-  revalidatePath("/admin");
-  revalidatePath(`/img/${slug}`);
-  revalidatePath("/shop");
-  revalidatePath(`/shop/${slug}`);
-  revalidatePath("/puja-essentials");
-  revalidatePath("/books");
-  revalidatePath("/");
+  try {
+    updateTag("catalog");
+    revalidatePath("/admin");
+    revalidatePath(`/img/${slug}`);
+    revalidatePath("/shop");
+    revalidatePath(`/shop/${slug}`);
+    revalidatePath("/puja-essentials");
+    revalidatePath("/books");
+    revalidatePath("/");
+  } catch (err) {
+    console.error(`revalidateCatalog(${slug}) failed:`, err);
+  }
 }
 
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/jfif", "image/pjpeg"];
