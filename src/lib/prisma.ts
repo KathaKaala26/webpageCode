@@ -2,6 +2,7 @@ import { cache } from "react";
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
+import { after } from "next/server";
 
 // Cloudflare Workers forbids reusing a pooled Postgres connection across requests (isolates
 // get recycled, and a long-lived pg.Pool can't survive that) — so unlike a traditional Node
@@ -14,9 +15,26 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 // React's cache() below, so without this they'd each try to open their own connection and
 // blow past Supabase's session-pool cap (hit locally during `next build`: "max clients
 // reached in session mode - max clients are limited to pool_size: 15").
+//
+// Nothing was ever closing these connections. Under Workers' isolate-reuse model, an
+// unreferenced client doesn't promptly close its socket the way it would on process exit in a
+// traditional server — so under real concurrent traffic, connections piled up at Supabase's
+// pooler faster than its own idle timeout could reclaim them, eventually starving every route
+// (confirmed live: /img, /api/prices, /api/cart-catalog and /admin's own queries all failing at
+// once with "Timed out while waiting for an open slot in the pool"). `after()` runs once the
+// response is sent, so this closes the request's one connection without delaying it. It throws
+// if called outside a Next-managed request (e.g. the standalone
+// scripts/compress-existing-images.ts maintenance script, run via plain Node) — that script
+// already calls prisma.$disconnect() itself in a .finally(), so this is just a no-op there.
 function buildClient(connectionString: string): PrismaClient {
   const adapter = new PrismaPg({ connectionString, max: 1, maxUses: 1 });
-  return new PrismaClient({ adapter });
+  const client = new PrismaClient({ adapter });
+  try {
+    after(() => client.$disconnect());
+  } catch {
+    // Not inside a Next-managed request — caller is responsible for disconnecting itself.
+  }
+  return client;
 }
 
 /**
