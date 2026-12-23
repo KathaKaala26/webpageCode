@@ -50,8 +50,12 @@ jobs:
       # so this reuses the same local-connection-string override next.config.mjs's
       # initOpenNextCloudflareForDev() looks for (see .env.local for the local-dev version
       # of this same variable).
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: ${{ secrets.DIRECT_URL }}
+      # Must be DATABASE_URL (Supabase transaction pooler, port 6543), NOT DIRECT_URL
+      # (session pooler, port 5432): in session mode every build connection holds a pool
+      # slot, which caused the EMAXCONNSESSION "max clients reached" errors on 2026-12-22.
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: ${{ secrets.DATABASE_URL }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      # Session-mode connection: for Prisma migrations only.
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
       NEXT_PUBLIC_SITE_URL: ${{ secrets.NEXT_PUBLIC_SITE_URL }}
       NEXT_PUBLIC_WHATSAPP_NUMBER: ${{ secrets.NEXT_PUBLIC_WHATSAPP_NUMBER }}
@@ -59,6 +63,15 @@ jobs:
       NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
     steps:
+      # GitHub never shows a saved secret again, so check the port here. Warns only; it
+      # doesn't stop the deploy and never prints the connection string.
+      - name: Check DATABASE_URL uses the transaction pooler
+        run: |
+          case "$DATABASE_URL" in
+            *:6543/*) echo "DATABASE_URL uses port 6543 (transaction mode)." ;;
+            *) echo "::warning::DATABASE_URL is not on port 6543. Update this repo's secret to the Supabase transaction pooler string." ;;
+          esac
+
       - name: Checkout code
         uses: actions/checkout@v4
 
